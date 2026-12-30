@@ -2,6 +2,7 @@
 
 > 面向嘉立创 EDA 专业版（EasyEDA Pro `.eprj3`）的 **双向 ECAD-MCAD 机电协同预检、外部 3D 外壳装配碰撞检测与参数化外壳生成工具**。
 > 参赛赛道：「嘉立创 EDA AI 驱动硬件开发—工具生态热身赛（工具生态赛道）」
+> 参赛话题：#嘉立创EDA AI生态热身赛
 
 [![CI](https://img.shields.io/github/actions/workflow/status/lemonxiny55/eprj-mcad/ci.yml?branch=main&label=CI)](.github/workflows/ci.yml)
 [![Version](https://img.shields.io/badge/Version-v0.2.0-6366f1.svg)](package.json)
