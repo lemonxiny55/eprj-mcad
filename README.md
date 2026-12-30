@@ -10,6 +10,9 @@
 [![TypeScript ESM](https://img.shields.io/badge/TypeScript-ESM-3178c6.svg)](#双向系统架构)
 [![Deterministic 3D SAT](https://img.shields.io/badge/Engine-BVH%20%2B%2013--Axis%20SAT-0ea5e9.svg)](#双向核心能力)
 [![MCP Ready](https://img.shields.io/badge/MCP-3%20Tools%20stdio-8b5cf6.svg)](#mcp-server-接入)
+[![Bilibili Demo](https://img.shields.io/badge/Demo-Bilibili%201080p-fb7299.svg)](https://b23.tv/24HJhM3)
+
+🎬 **1080p 演示视频（Bilibili）**：[免导出STEP！嘉立创EDA 3D外壳生成+多STL穿模检测工具 eprj-mcad](https://b23.tv/24HJhM3)
 
 ---
 
