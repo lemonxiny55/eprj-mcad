@@ -1,0 +1,11 @@
+{
+  "formatVersion": "3.0",
+  "title": "complex-board",
+  "boards": [
+    {
+      "title": "ComplexLShapedPowerBoard",
+      "pcb": "pcb/ComplexBoard.epcb2"
+    }
+  ],
+  "generator": "eprj-mcad-examples"
+}

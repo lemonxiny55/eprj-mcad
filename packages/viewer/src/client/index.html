@@ -1,0 +1,223 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>eprj-mcad v0.2.0 — 双向 ECAD-MCAD 3D 干涉预检与外壳工作台</title>
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <div id="app">
+      <header class="topbar">
+        <div class="brand">
+          <span class="brand-dot"></span>
+          <span class="brand-name">eprj-mcad</span>
+          <span class="brand-ver">v0.2.0</span>
+          <span class="brand-sub">嘉立创 EDA `.eprj3` 双向 ECAD-MCAD 协同工作台</span>
+        </div>
+
+        <div class="mode-tabs" role="tablist">
+          <button id="tab-parametric" class="mode-tab active" role="tab" aria-selected="true">
+            参数化外壳生成
+          </button>
+          <button id="tab-external" class="mode-tab" role="tab" aria-selected="false">
+            外部 STL 装配检测
+          </button>
+        </div>
+
+        <div class="topbar-right">
+          <div class="project-meta">
+            <span id="project-title">加载中...</span>
+            <span id="status-badge" class="badge badge-pending">CHECKING</span>
+          </div>
+          <div id="parametric-actions" class="top-actions">
+            <button id="btn-download-stl" class="btn btn-primary">导出 .STL</button>
+            <button id="btn-download-dxf" class="btn btn-secondary">导出 .DXF</button>
+          </div>
+        </div>
+      </header>
+
+      <main class="workspace">
+        <aside class="sidebar">
+          <section class="panel">
+            <h2>板卡几何概览</h2>
+            <div class="stats-grid" id="stats-grid">
+              <div class="stat"><span class="stat-label">板框尺寸</span><strong id="stat-size">--</strong></div>
+              <div class="stat"><span class="stat-label">元器件</span><strong id="stat-comps">--</strong></div>
+              <div class="stat"><span class="stat-label">安装孔</span><strong id="stat-holes">--</strong></div>
+              <div class="stat"><span class="stat-label">最高器件</span><strong id="stat-height">--</strong></div>
+            </div>
+          </section>
+
+          <section class="panel">
+            <div class="panel-header">
+              <h2 id="violations-heading">机电干涉警报列表</h2>
+              <span id="violation-count" class="pill">0</span>
+            </div>
+            <p class="hint">点击任意告警项，镜头平滑聚焦并同步高亮对应器件线框、位号与坐标标记。</p>
+            <div id="violation-list" class="violation-list"></div>
+          </section>
+
+          <!-- Mode 1: Parametric Enclosure Panel -->
+          <section id="panel-parametric" class="panel">
+            <h2>参数化外壳与规则（实时重算）</h2>
+            <div class="param-row">
+              <label for="input-max-height">内腔限高 (mm)</label>
+              <input id="input-max-height" type="number" step="0.5" min="3" max="80" value="12" />
+            </div>
+            <div class="param-row">
+              <label for="input-wall">外壳壁厚 (mm)</label>
+              <input id="input-wall" type="number" step="0.2" min="1.0" max="6.0" value="2.0" />
+            </div>
+            <div class="param-row">
+              <label for="input-clearance">装配间隙 (mm)</label>
+              <input id="input-clearance" type="number" step="0.1" min="0.1" max="2.0" value="0.4" />
+            </div>
+            <div class="param-row">
+              <label for="input-wall-height">板顶墙高 (mm)</label>
+              <input id="input-wall-height" type="number" step="1.0" min="4.0" max="60.0" value="10.0" />
+            </div>
+            <button id="btn-apply-params" class="btn btn-outline full-width">应用参数并刷新 3D 网格</button>
+            <div id="mesh-meta" class="mesh-meta">等待网格生成...</div>
+          </section>
+
+          <!-- Mode 2: External STL Assembly Inspection Panel -->
+          <section id="panel-external" class="panel hidden">
+            <h2>外部 STL 联合装配与对齐微调</h2>
+            <div id="stl-dropzone" class="dropzone" tabindex="0">
+              <input id="stl-file-input" type="file" accept=".stl" multiple hidden />
+              <div class="dropzone-title">拖拽或点击追加一个或多个 `.stl` 外壳</div>
+              <div id="stl-loaded-name" class="dropzone-sub">支持 Binary / ASCII STL 与分体上下壳联合装配</div>
+            </div>
+
+            <div class="shell-list-header">
+              <div class="shell-list-title">
+                <span>已加载外壳列表</span>
+                <span id="shell-list-count" class="pill">0</span>
+              </div>
+              <button id="btn-clear-shells" class="link-danger-btn" title="清空全部外部 STL">一键清空</button>
+            </div>
+            <div id="shell-list" class="shell-list"></div>
+
+            <div id="align-mode-box" class="align-mode-box">
+              <div class="sub-heading" style="margin-top: 2px">多壳装配对齐策略</div>
+              <div class="align-mode-btns" role="group" aria-label="多壳装配对齐策略">
+                <button id="btn-mode-automate" class="align-mode-btn" data-align-mode="auto-mate">分体自动合缝 (Auto-Mate)</button>
+                <button id="btn-mode-relative" class="align-mode-btn active" data-align-mode="keep-relative">保持 CAD 原始相对坐标</button>
+              </div>
+              <div id="seam-gap-row" class="param-row hidden" style="margin-top: 6px; margin-bottom: 2px">
+                <label for="ext-seam-gap">合缝间隙 (mm)</label>
+                <input id="ext-seam-gap" type="number" step="0.1" min="-5" max="10" value="0" />
+              </div>
+            </div>
+
+            <div id="transform-target-bar" class="target-bar">
+              <span id="transform-target-label">当前变换：整体联合装配</span>
+              <button id="btn-select-group" class="mini-link-btn hidden">切回整体联合</button>
+            </div>
+
+            <div class="align-actions">
+              <button id="btn-auto-align" class="btn btn-primary full-width">一键整体自动对齐 (Auto-Align)</button>
+            </div>
+
+            <div class="sub-heading">平移偏移 Offset (mm)</div>
+            <div class="axis-row">
+              <label for="ext-ox">X</label>
+              <input id="ext-ox-range" type="range" min="-80" max="80" step="0.2" value="0" />
+              <input id="ext-ox" type="number" step="0.2" value="0" />
+            </div>
+            <div class="axis-row">
+              <label for="ext-oy">Y</label>
+              <input id="ext-oy-range" type="range" min="-80" max="80" step="0.2" value="0" />
+              <input id="ext-oy" type="number" step="0.2" value="0" />
+            </div>
+            <div class="axis-row">
+              <label for="ext-oz">Z</label>
+              <input id="ext-oz-range" type="range" min="-50" max="50" step="0.2" value="0" />
+              <input id="ext-oz" type="number" step="0.2" value="0" />
+            </div>
+
+            <div class="sub-heading">旋转姿态 Rotation (°)</div>
+            <div class="rot-row">
+              <label for="ext-rx">RX</label>
+              <input id="ext-rx" type="number" step="5" value="0" />
+              <button class="rot-btn" data-axis="rx" data-delta="90">+90°</button>
+              <button class="rot-btn" data-axis="rx" data-delta="-90">-90°</button>
+            </div>
+            <div class="rot-row">
+              <label for="ext-ry">RY</label>
+              <input id="ext-ry" type="number" step="5" value="0" />
+              <button class="rot-btn" data-axis="ry" data-delta="90">+90°</button>
+              <button class="rot-btn" data-axis="ry" data-delta="-90">-90°</button>
+            </div>
+            <div class="rot-row">
+              <label for="ext-rz">RZ</label>
+              <input id="ext-rz" type="number" step="5" value="0" />
+              <button class="rot-btn" data-axis="rz" data-delta="90">+90°</button>
+              <button class="rot-btn" data-axis="rz" data-delta="-90">-90°</button>
+            </div>
+
+            <div class="param-row" style="margin-top: 8px">
+              <label for="ext-clearance">碰撞安全余量 (mm)</label>
+              <input id="ext-clearance" type="number" step="0.05" min="0" max="3" value="0.2" />
+            </div>
+
+            <div id="external-mesh-meta" class="mesh-meta">尚未加载外部 STL 外壳。</div>
+          </section>
+        </aside>
+
+        <section class="viewport-wrap">
+          <div id="viewport"></div>
+
+          <!-- HiDPI crisp 3D->2D HTML + SVG overlay (pointer-events: none, zero camera interference) -->
+          <div id="overlay-layer" class="overlay-layer" aria-hidden="true">
+            <svg id="leader-svg" class="leader-svg"></svg>
+            <div id="silkscreen-layer" class="label-bucket"></div>
+            <div id="callout-layer" class="label-bucket"></div>
+          </div>
+
+          <div class="floating-toolbar">
+            <label class="toggle-chip">
+              <input id="toggle-enclosure" type="checkbox" checked />
+              <span id="toggle-enclosure-label">叠加透明 3D 外壳</span>
+            </label>
+            <label class="toggle-chip">
+              <input id="toggle-keepouts" type="checkbox" checked />
+              <span>螺帽禁布圆</span>
+            </label>
+            <label class="toggle-chip">
+              <input id="toggle-ceiling" type="checkbox" />
+              <span>限高包络面</span>
+            </label>
+            <label class="toggle-chip">
+              <input id="toggle-collision-markers" type="checkbox" checked />
+              <span>碰撞坐标标记</span>
+            </label>
+
+            <div class="divider"></div>
+
+            <div class="silk-control" title="元器件 3D 位号丝印标签显示模式">
+              <span class="silk-title">丝印标签</span>
+              <div class="seg-group" role="group" aria-label="丝印标签模式">
+                <button class="seg-btn active" data-silk-mode="conflicts">仅冲突器件</button>
+                <button class="seg-btn" data-silk-mode="all">全部显示</button>
+                <button class="seg-btn" data-silk-mode="off">关闭</button>
+              </div>
+            </div>
+
+            <div class="divider"></div>
+
+            <button id="view-iso" class="mini-btn">等轴测</button>
+            <button id="view-top" class="mini-btn">俯视</button>
+            <button id="view-front" class="mini-btn">前视</button>
+            <button id="view-reset" class="mini-btn">重置视角</button>
+          </div>
+
+          <div id="focus-toast" class="focus-toast hidden"></div>
+        </section>
+      </main>
+    </div>
+
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>
