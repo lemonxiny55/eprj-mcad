@@ -98,9 +98,19 @@ const RULES: PatternRule[] = [
       },
     }),
   },
-  // Standard top-actuated tactile switch
+  // Mechanical keyboard switches (Cherry MX / Kailh / Gateron)
   {
-    pattern: /(?:TACT|SW[_-]?6X6|KEY[_-]?6X6|BUTTON)/i,
+    pattern: /(?:KEY[_-]?TH|MX[_-]?SWITCH|CPG1511|CHERRY[_-]?MX|KAILH)/i,
+    resolve: () => ({
+      widthMm: 15.6,
+      depthMm: 14.0,
+      heightMm: 15.3,
+      category: 'switch',
+    }),
+  },
+  // SMD Tactile switches e.g. SW-SMD_4P-L5.1-W5.1-..._H1.5
+  {
+    pattern: /(?:SW[_-]?SMD|TACT|SW[_-]?6X6|KEY[_-]?6X6|BUTTON)/i,
     resolve: () => ({
       widthMm: 6.0,
       depthMm: 6.0,
@@ -287,14 +297,50 @@ const RULES: PatternRule[] = [
     pattern: /ESP32(?:[_-]?S3)?[_-]?WROOM/i,
     resolve: () => ({ widthMm: 18.0, depthMm: 25.5, heightMm: 3.1, category: 'module' }),
   },
-  // Standard SMD passives
-  { pattern: /\b0201\b/i, resolve: () => ({ widthMm: 0.6, depthMm: 0.3, heightMm: 0.25, category: 'passive' }) },
-  { pattern: /\b0402\b/i, resolve: () => ({ widthMm: 1.0, depthMm: 0.5, heightMm: 0.4, category: 'passive' }) },
-  { pattern: /\b0603\b/i, resolve: () => ({ widthMm: 1.6, depthMm: 0.8, heightMm: 0.55, category: 'passive' }) },
-  { pattern: /\b0805\b/i, resolve: () => ({ widthMm: 2.0, depthMm: 1.25, heightMm: 0.7, category: 'passive' }) },
-  { pattern: /\b1206\b/i, resolve: () => ({ widthMm: 3.2, depthMm: 1.6, heightMm: 0.85, category: 'passive' }) },
-  { pattern: /\b1210\b/i, resolve: () => ({ widthMm: 3.2, depthMm: 2.5, heightMm: 1.1, category: 'passive' }) },
-  { pattern: /\b2512\b/i, resolve: () => ({ widthMm: 6.3, depthMm: 3.2, heightMm: 0.7, category: 'passive' }) },
+  // Standard SMD passives (also matches C0805, R0805, LED0603, L0805, etc.)
+  {
+    pattern: /(?:^|[^0-9A-Za-z]|[RCLD]|LED|CAP|RES)0201(?![0-9])/i,
+    resolve: () => ({ widthMm: 0.6, depthMm: 0.3, heightMm: 0.25, category: 'passive' }),
+  },
+  {
+    pattern: /(?:^|[^0-9A-Za-z]|[RCLD]|LED|CAP|RES)0402(?![0-9])/i,
+    resolve: () => ({ widthMm: 1.0, depthMm: 0.5, heightMm: 0.4, category: 'passive' }),
+  },
+  {
+    pattern: /(?:^|[^0-9A-Za-z]|[RCLD]|LED|CAP|RES)0603(?![0-9])/i,
+    resolve: (_m, full) => ({
+      widthMm: 1.6,
+      depthMm: 0.8,
+      heightMm: /\bC0603|CAP/i.test(full) ? 0.8 : 0.55,
+      category: 'passive',
+    }),
+  },
+  {
+    pattern: /(?:^|[^0-9A-Za-z]|[RCLD]|LED|CAP|RES)0805(?![0-9])/i,
+    resolve: (_m, full) => ({
+      widthMm: 2.0,
+      depthMm: 1.25,
+      heightMm: /\bC0805|CAP/i.test(full) ? 1.25 : 0.6,
+      category: 'passive',
+    }),
+  },
+  {
+    pattern: /(?:^|[^0-9A-Za-z]|[RCLD]|LED|CAP|RES)1206(?![0-9])/i,
+    resolve: (_m, full) => ({
+      widthMm: 3.2,
+      depthMm: 1.6,
+      heightMm: /\bC1206|CAP/i.test(full) ? 1.25 : 0.7,
+      category: 'passive',
+    }),
+  },
+  {
+    pattern: /(?:^|[^0-9A-Za-z]|[RCLD]|LED|CAP|RES)1210(?![0-9])/i,
+    resolve: () => ({ widthMm: 3.2, depthMm: 2.5, heightMm: 1.1, category: 'passive' }),
+  },
+  {
+    pattern: /(?:^|[^0-9A-Za-z]|[RCLD]|LED|CAP|RES)2512(?![0-9])/i,
+    resolve: () => ({ widthMm: 6.3, depthMm: 3.2, heightMm: 0.7, category: 'passive' }),
+  },
   // Discrete semiconductors
   { pattern: /SOT[_-]?23[_-]?[56]/i, resolve: () => ({ widthMm: 2.9, depthMm: 2.8, heightMm: 1.2, category: 'ic' }) },
   { pattern: /SOT[_-]?23/i, resolve: () => ({ widthMm: 2.9, depthMm: 2.4, heightMm: 1.1, category: 'ic' }) },
@@ -329,6 +375,60 @@ export function lookupFootprintSpec(
     }
   }
   return null;
+}
+
+export interface ParsedTitleDimensions {
+  widthMm?: number;
+  depthMm?: number;
+  heightMm?: number;
+}
+
+/**
+ * Extracts standardized physical dimensions encoded in EasyEDA / LCSC 3D Model Titles & Footprint names,
+ * e.g. `KEY-TH_L15.6-W14.0-H15.3`, `SW-SMD_4P-L5.1-W5.1-P3.70-LS6.5-TL_H1.5`, `C0805_L2.0-W1.3-H1.3`.
+ */
+export function parseDimensionsFromTitle(raw: string): ParsedTitleDimensions | null {
+  if (!raw) return null;
+  const lMatch = raw.match(/(?:^|[_-])L(\d+(?:\.\d+)?)(?=$|[_-])/i);
+  const wMatch = raw.match(/(?:^|[_-])W(\d+(?:\.\d+)?)(?=$|[_-])/i);
+  const hMatch = raw.match(/(?:^|[_-])H(\d+(?:\.\d+)?)(?=$|[_-])/i);
+  const lsMatch = raw.match(/(?:^|[_-])LS(\d+(?:\.\d+)?)(?=$|[_-])/i);
+
+  const l = lMatch ? Number(lMatch[1]) : undefined;
+  const w = wMatch ? Number(wMatch[1]) : undefined;
+  const h = hMatch ? Number(hMatch[1]) : undefined;
+  const ls = lsMatch ? Number(lsMatch[1]) : undefined;
+
+  if (!l && !w && !h) return null;
+
+  let widthMm = l;
+  let depthMm = w;
+  if (ls && widthMm && depthMm) {
+    if (/LQFP|TQFP|QFP/i.test(raw)) {
+      widthMm = Math.max(widthMm, ls);
+      depthMm = Math.max(depthMm, ls);
+    } else {
+      depthMm = Math.max(depthMm, ls);
+    }
+  }
+
+  return {
+    ...(widthMm && widthMm > 0 ? { widthMm } : {}),
+    ...(depthMm && depthMm > 0 ? { depthMm } : {}),
+    ...(h && h > 0 ? { heightMm: h } : {}),
+  };
+}
+
+export function hasProceduralModelSupport(category: ComponentCategory): boolean {
+  return (
+    category === 'passive' ||
+    category === 'ic' ||
+    category === 'connector' ||
+    category === 'switch' ||
+    category === 'electrolytic' ||
+    category === 'inductor' ||
+    category === 'module'
+  );
 }
 
 export function classifyScrewSpec(drillDiameterMm: number, hint?: string): ScrewSpec {

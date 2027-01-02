@@ -1,6 +1,6 @@
 {
   "name": "eprj-mcad",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "ECAD-MCAD mechanical pre-check and parametric 3D enclosure generator for EasyEDA Pro (.eprj3)",
   "type": "module",
   "main": "./dist/src/index.js",

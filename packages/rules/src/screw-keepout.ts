@@ -1,4 +1,4 @@
-import type { BoardGeometry } from '@eprj-mcad/parser';
+import { getComponentWorldBodyCenter, type BoardGeometry } from '@eprj-mcad/parser';
 import { testCircleVsObb } from './geom2d.js';
 import { getScrewDimensions } from './standards.js';
 import type { KeepoutZoneSummary, MechanicalViolation, RuleConfig } from './types.js';
@@ -18,12 +18,13 @@ export function checkScrewKeepout(
     let holeViolated = false;
 
     for (const comp of board.components) {
+      const bodyCenter = getComponentWorldBodyCenter(comp);
       const collision = testCircleVsObb(
         { x: hole.x, y: hole.y },
         keepoutRadiusMm,
         {
-          cx: comp.x,
-          cy: comp.y,
+          cx: bodyCenter.x,
+          cy: bodyCenter.y,
           width: comp.widthMm,
           depth: comp.depthMm,
           angleDeg: comp.angleDeg,

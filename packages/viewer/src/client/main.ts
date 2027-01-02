@@ -1,5 +1,15 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import {
+  applyComponentInstanceTransform,
+  buildPcbCopperPadsGroup,
+  buildProceduralComponentGroup,
+  getWorldBodyCenter,
+  loadBinaryModelAsset,
+  type ComponentPadData,
+  type ComponentRenderInput,
+} from './component-meshes.js';
 
 interface Point2D {
   x: number;
@@ -28,20 +38,23 @@ interface BoardData {
     padDiameterMm: number;
     spec: string;
   }>;
-  components: Array<{
-    id: string;
-    designator: string;
-    name: string;
-    footprint: string;
-    side: 'top' | 'bottom';
-    x: number;
-    y: number;
-    angleDeg: number;
-    widthMm: number;
-    depthMm: number;
-    heightMm: number;
-    category: string;
-  }>;
+  components: Array<ComponentRenderInput>;
+  modelAssetMeta?: Record<
+    string,
+    { title: string; source: string; triangleCount: number; materialCount: number }
+  >;
+  metadata?: {
+    modelLoadingStats?: {
+      totalComponents: number;
+      uniqueAssets: number;
+      localObj: number;
+      lcscObj: number;
+      edaCliObj: number;
+      procedural: number;
+      box: number;
+      failedFetches: number;
+    };
+  };
 }
 
 interface ViolationData {
@@ -207,8 +220,10 @@ interface CalloutItem {
 }
 
 interface ComponentVisual {
-  mesh: THREE.Mesh;
-  edges: THREE.LineSegments;
+  comp: ComponentRenderInput;
+  realGroup: THREE.Group;
+  envelopeGroup: THREE.Group;
+  envelopeEdges: THREE.LineSegments;
   baseEdgeColor: number;
   baseEdgeOpacity: number;
   violated: boolean;
@@ -217,6 +232,7 @@ interface ComponentVisual {
 
 type WorkbenchMode = 'parametric' | 'external';
 type SilkscreenMode = 'conflicts' | 'all' | 'off';
+type ComponentStyleMode = 'real' | 'envelope';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
@@ -232,21 +248,29 @@ const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 renderer.setSize(container.clientWidth, container.clientHeight);
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 1.15;
+renderer.toneMappingExposure = 1.04;
 container.appendChild(renderer.domElement);
+
+// Zero-CDN procedural studio IBL environment so high-metalness connectors, leads & gold pins gleam realistically
+const pmremGenerator = new THREE.PMREMGenerator(renderer);
+scene.environment = pmremGenerator.fromScene(new RoomEnvironment(), 0.04).texture;
+pmremGenerator.dispose();
 
 const controls = new OrbitControls(camera, renderer.domElement);
 controls.enableDamping = true;
 controls.dampingFactor = 0.08;
 
-// Studio lighting
-scene.add(new THREE.AmbientLight(0xdbeafe, 0.68));
-const dirLight1 = new THREE.DirectionalLight(0xffffff, 1.3);
-dirLight1.position.set(80, 140, 100);
+// Studio lighting (top key + cool fill + underside fill for clear bottom-view pin inspection)
+scene.add(new THREE.HemisphereLight(0xeef6ff, 0x334155, 0.56));
+const dirLight1 = new THREE.DirectionalLight(0xffffff, 1.18);
+dirLight1.position.set(85, 145, 105);
 scene.add(dirLight1);
-const dirLight2 = new THREE.DirectionalLight(0x93c5fd, 0.55);
-dirLight2.position.set(-90, 60, -80);
+const dirLight2 = new THREE.DirectionalLight(0x93c5fd, 0.52);
+dirLight2.position.set(-90, 65, -85);
 scene.add(dirLight2);
+const dirLightBottom = new THREE.DirectionalLight(0xe0f2fe, 0.82);
+dirLightBottom.position.set(45, -120, 60);
+scene.add(dirLightBottom);
 
 // Root group mapping CAD Z-up (x, y, z) -> Three.js Y-up (x, z, -y)
 const cadRoot = new THREE.Group();
@@ -276,11 +300,15 @@ cadRoot.add(
 
 let activeMode: WorkbenchMode = 'parametric';
 let silkscreenMode: SilkscreenMode = 'conflicts';
+let componentStyleMode: ComponentStyleMode = 'real';
 let showCollisionMarkers = true;
 let focusedViolationId: string | null = null;
 let focusedComponentId: string | null = null;
 let selectedShellId: string | null = null;
 let lastExternalPayload: ExternalPayload | null = null;
+let currentBoardData: BoardData | null = null;
+let renderEpoch = 0;
+let pendingModelLoads = 0;
 
 const SHELL_PALETTE = [
   { hex: 0x60a5fa, edge: 0x93c5fd, css: '#60a5fa' },
@@ -342,10 +370,16 @@ function clearGroup(group: THREE.Group): void {
     const child = group.children[0];
     group.remove(child);
     child.traverse((obj) => {
-      if ((obj as THREE.Mesh).geometry) (obj as THREE.Mesh).geometry.dispose();
+      const geo = (obj as THREE.Mesh).geometry;
+      if (geo && !geo.userData?.shared) geo.dispose();
       const mat = (obj as THREE.Mesh).material;
-      if (Array.isArray(mat)) mat.forEach((m) => m.dispose());
-      else if (mat) mat.dispose();
+      if (Array.isArray(mat)) {
+        mat.forEach((m) => {
+          if (m && !m.userData?.shared) m.dispose();
+        });
+      } else if (mat && !mat.userData?.shared) {
+        mat.dispose();
+      }
     });
   }
 }
@@ -482,12 +516,67 @@ function build3DCrosshair(pos: Vec3, isWarning: boolean): THREE.Group {
   return grp;
 }
 
+function updateComponentInspector(compId: string | null): void {
+  const panel = document.getElementById('component-inspector-panel');
+  if (!panel) return;
+  const vis = compId ? componentVisuals.get(compId) : undefined;
+  if (!vis) {
+    panel.classList.add('hidden');
+    return;
+  }
+
+  const c = vis.comp;
+  panel.classList.remove('hidden');
+
+  const badgeEl = document.getElementById('insp-model-badge') as HTMLElement;
+  const src = c.modelSource ?? 'box';
+  const assetMeta = c.modelAssetKey ? currentBoardData?.modelAssetMeta?.[c.modelAssetKey] : undefined;
+  const triLabel = assetMeta ? ` · ${assetMeta.triangleCount.toLocaleString('en-US')} 面` : '';
+  badgeEl.textContent = `${src}${triLabel}`;
+  badgeEl.className = `model-badge ${
+    src === 'lcsc-obj'
+      ? 'src-lcsc'
+      : src === 'local-obj' || src === 'eda-cli-obj'
+        ? 'src-local'
+        : src === 'procedural'
+          ? 'src-proc'
+          : ''
+  }`;
+
+  (document.getElementById('insp-title') as HTMLElement).textContent = `${c.designator} · ${c.name}`;
+  const subParts = [c.footprint];
+  if (c.model3dTitle && c.model3dTitle !== c.footprint) subParts.push(`3D: ${c.model3dTitle}`);
+  if (c.supplierPart) subParts.push(`LCSC ${c.supplierPart}`);
+  (document.getElementById('insp-sub') as HTMLElement).textContent = subParts.join(' · ');
+
+  const topH = c.topHeightMm ?? (c.side === 'top' ? c.heightMm : 0);
+  const botP = c.bottomProtrusionMm ?? (c.side === 'bottom' ? c.heightMm : 0);
+
+  (document.getElementById('insp-wd') as HTMLElement).textContent = `${c.widthMm.toFixed(2)} × ${c.depthMm.toFixed(2)} mm`;
+  (document.getElementById('insp-top-h') as HTMLElement).textContent = `${topH.toFixed(2)} mm`;
+  const botEl = document.getElementById('insp-bot-p') as HTMLElement;
+  botEl.textContent = botP > 0.01 ? `${botP.toFixed(2)} mm (穿板)` : '0.00 mm';
+  botEl.classList.toggle('highlight-protrusion', botP > 0.05);
+
+  (document.getElementById('insp-src') as HTMLElement).textContent = `${c.sizeSource ?? 'default'} / ${c.heightSource ?? 'default'}`;
+  (document.getElementById('insp-pose') as HTMLElement).textContent =
+    `(${c.x.toFixed(2)}, ${c.y.toFixed(2)}) mm · 旋转 ${c.angleDeg}° · ${c.side === 'top' ? '顶层' : '底层'}`;
+}
+
+function applyComponentStyleMode(): void {
+  const showReal = componentStyleMode === 'real';
+  for (const vis of componentVisuals.values()) {
+    vis.realGroup.visible = showReal;
+    vis.envelopeGroup.visible = !showReal;
+  }
+}
+
 function applyFocusedComponentHighlight(): void {
   clearGroup(focusOutlineGroup);
 
   for (const [id, vis] of componentVisuals.entries()) {
     const isFocused = focusedComponentId !== null && id === focusedComponentId;
-    const edgeMat = vis.edges.material as THREE.LineBasicMaterial;
+    const edgeMat = vis.envelopeEdges.material as THREE.LineBasicMaterial;
     if (isFocused) {
       edgeMat.color.setHex(0xfacc15);
       edgeMat.opacity = 1.0;
@@ -495,7 +584,7 @@ function applyFocusedComponentHighlight(): void {
       const haloGeo = new THREE.BoxGeometry(d.w + 0.55, d.d + 0.55, d.h + 0.55);
       const haloEdges = new THREE.LineSegments(
         new THREE.EdgesGeometry(haloGeo),
-        new THREE.LineBasicMaterial({ color: 0xfacc15, transparent: true, opacity: 0.98, depthTest: false }),
+        new THREE.LineBasicMaterial({ color: 0xfacc15, transparent: true, opacity: 0.92, depthTest: true }),
       );
       haloEdges.position.set(d.x, d.y, d.z);
       haloEdges.rotation.z = (d.angleDeg * Math.PI) / 180;
@@ -513,6 +602,8 @@ function applyFocusedComponentHighlight(): void {
   for (const item of calloutItems) {
     item.el.classList.toggle('focused', focusedViolationId !== null && item.violationId === focusedViolationId);
   }
+
+  updateComponentInspector(focusedComponentId);
 }
 
 function rebuildOverlays(board: BoardData, report: ReportData): void {
@@ -538,14 +629,18 @@ function rebuildOverlays(board: BoardData, report: ReportData): void {
     el.textContent = comp.designator;
     silkscreenLayer.appendChild(el);
 
+    const bodyCenter = getWorldBodyCenter(comp);
+    const topH = comp.topHeightMm ?? (isTop ? comp.heightMm : 0);
+    const botP = comp.bottomProtrusionMm ?? (isTop ? 0 : comp.heightMm);
+
     silkscreenItems.push({
       componentId: comp.id,
       designator: comp.designator,
       conflict: isConflict,
       cadPos: {
-        x: comp.x,
-        y: comp.y,
-        z: isTop ? board.thicknessMm + comp.heightMm + 0.5 : -comp.heightMm - 0.5,
+        x: bodyCenter.x,
+        y: bodyCenter.y,
+        z: isTop ? board.thicknessMm + Math.max(topH, comp.heightMm) + 0.55 : -Math.max(botP, comp.heightMm) - 0.55,
       },
       el,
     });
@@ -743,6 +838,8 @@ function updateProjectedOverlays(): void {
 }
 
 function renderBoardAndViolations(board: BoardData, report: ReportData, floorGridZ: number): void {
+  const epoch = ++renderEpoch;
+  currentBoardData = board;
   pulsingMaterials.length = 0;
   componentVisuals.clear();
   clearGroup(pcbGroup);
@@ -802,11 +899,23 @@ function renderBoardAndViolations(board: BoardData, report: ReportData, floorGri
     const ringTop = new THREE.Mesh(ringGeo, ringMat);
     ringTop.position.set(h.x, h.y, board.thicknessMm + 0.02);
     pcbGroup.add(ringTop);
+
+    const ringBot = new THREE.Mesh(ringGeo.clone(), ringMat.clone());
+    ringBot.position.set(h.x, h.y, -0.02);
+    pcbGroup.add(ringBot);
   }
 
   const pcbGeo = new THREE.ExtrudeGeometry(shape, { depth: board.thicknessMm, bevelEnabled: false });
-  const pcbMat = new THREE.MeshStandardMaterial({ color: 0x155e3b, roughness: 0.55, metalness: 0.12 });
+  const pcbMat = new THREE.MeshStandardMaterial({
+    color: 0x0f5132,
+    roughness: 0.74,
+    metalness: 0.04,
+    envMapIntensity: 0.32,
+  });
   pcbGroup.add(new THREE.Mesh(pcbGeo, pcbMat));
+
+  // Real ENIG gold footprint copper pads & plated through-hole rings on PCB top/bottom surfaces
+  pcbGroup.add(buildPcbCopperPadsGroup(board.components, board.thicknessMm));
 
   const edgePts = [...board.outline, board.outline[0]].map((p) => new THREE.Vector3(p.x, p.y, board.thicknessMm + 0.04));
   pcbGroup.add(
@@ -816,59 +925,115 @@ function renderBoardAndViolations(board: BoardData, report: ReportData, floorGri
     ),
   );
 
-  // 2. Components (violated parts painted vivid red, stored for focus highlight sync)
+  // 2. Components: real binary multi-material 3D OBJ meshes (shared GPU BufferGeometry) + procedural fallback + wireframe envelope twin
   const violatedCompIds = new Set(
     report.violations.filter((v) => v.severity === 'error' && v.componentId).map((v) => v.componentId!),
   );
 
+  const pendingAssetTargets = new Map<string, Array<{ comp: ComponentRenderInput; realGroup: THREE.Group; violated: boolean }>>();
+
   for (const comp of board.components) {
     const isTop = comp.side === 'top';
     const violated = violatedCompIds.has(comp.id);
-    let geo: THREE.BufferGeometry;
+    const bodyCenter = getWorldBodyCenter(comp);
+    const topH = comp.topHeightMm ?? (isTop ? comp.heightMm : 0);
+    const botP = comp.bottomProtrusionMm ?? (isTop ? 0 : comp.heightMm);
+    const zMin = botP > 0.05 ? -botP : isTop ? board.thicknessMm : -comp.heightMm;
+    const zMax = topH > 0.05 ? board.thicknessMm + topH : isTop ? board.thicknessMm + comp.heightMm : 0;
+    const zSpan = Math.max(0.2, zMax - zMin);
+    const zCenter = (zMin + zMax) * 0.5;
 
-    if (comp.category === 'electrolytic') {
-      geo = new THREE.CylinderGeometry(comp.widthMm * 0.5, comp.widthMm * 0.5, comp.heightMm, 24);
-      geo.rotateX(Math.PI / 2);
-    } else {
-      geo = new THREE.BoxGeometry(comp.widthMm, comp.depthMm, comp.heightMm);
-    }
+    // A) Envelope wireframe twin (for one-click 真实 3D / 线框包络 switch & focus frame)
+    const envGroup = new THREE.Group();
+    const envGeo =
+      comp.category === 'electrolytic'
+        ? (() => {
+            const g = new THREE.CylinderGeometry(comp.widthMm * 0.5, comp.widthMm * 0.5, zSpan, 24);
+            g.rotateX(Math.PI / 2);
+            return g;
+          })()
+        : new THREE.BoxGeometry(comp.widthMm, comp.depthMm, zSpan);
 
-    const mat = new THREE.MeshStandardMaterial({
+    const envMat = new THREE.MeshStandardMaterial({
       color: categoryColor(comp.category, violated),
       emissive: violated ? 0x991b1b : 0x000000,
-      emissiveIntensity: violated ? 0.45 : 0,
-      roughness: comp.category === 'connector' || comp.category === 'electrolytic' ? 0.3 : 0.65,
-      metalness: comp.category === 'connector' || comp.category === 'electrolytic' ? 0.72 : 0.15,
+      emissiveIntensity: violated ? 0.42 : 0,
+      roughness: 0.55,
+      metalness: 0.2,
+      transparent: true,
+      opacity: violated ? 0.46 : 0.28,
+      depthWrite: false,
     });
-    const mesh = new THREE.Mesh(geo, mat);
-    const zCenter = isTop ? board.thicknessMm + comp.heightMm * 0.5 : -comp.heightMm * 0.5;
-    mesh.position.set(comp.x, comp.y, zCenter);
-    mesh.rotation.z = (comp.angleDeg * Math.PI) / 180;
+    const envMesh = new THREE.Mesh(envGeo, envMat);
+    envMesh.position.set(bodyCenter.x, bodyCenter.y, zCenter);
+    envMesh.rotation.z = (comp.angleDeg * Math.PI) / 180;
+    envMesh.userData.componentId = comp.id;
 
-    const baseEdgeColor = violated ? 0xfca5a5 : 0x0f172a;
-    const baseEdgeOpacity = violated ? 0.9 : 0.65;
-    const edges = new THREE.LineSegments(
-      new THREE.EdgesGeometry(geo),
+    const baseEdgeColor = violated ? 0xfca5a5 : 0x38bdf8;
+    const baseEdgeOpacity = violated ? 0.95 : 0.72;
+    const envelopeEdges = new THREE.LineSegments(
+      new THREE.EdgesGeometry(envGeo),
       new THREE.LineBasicMaterial({ color: baseEdgeColor, transparent: true, opacity: baseEdgeOpacity }),
     );
-    mesh.add(edges);
-    componentsGroup.add(mesh);
+    envMesh.add(envelopeEdges);
+    envGroup.add(envMesh);
+    envGroup.visible = componentStyleMode === 'envelope';
+    componentsGroup.add(envGroup);
+
+    // B) Real 3D group (instant realistic procedural fallback, upgraded in place once binary E3DM OBJ asset resolves)
+    const realGroup = new THREE.Group();
+    applyComponentInstanceTransform(realGroup, comp, board.thicknessMm);
+    const procFallback = buildProceduralComponentGroup(comp, violated);
+    realGroup.add(procFallback);
+    realGroup.visible = componentStyleMode === 'real';
+    componentsGroup.add(realGroup);
+
+    if (comp.modelAssetKey) {
+      let list = pendingAssetTargets.get(comp.modelAssetKey);
+      if (!list) {
+        list = [];
+        pendingAssetTargets.set(comp.modelAssetKey, list);
+      }
+      list.push({ comp, realGroup, violated });
+    }
 
     componentVisuals.set(comp.id, {
-      mesh,
-      edges,
+      comp,
+      realGroup,
+      envelopeGroup: envGroup,
+      envelopeEdges,
       baseEdgeColor,
       baseEdgeOpacity,
       violated,
       boxDims: {
-        x: comp.x,
-        y: comp.y,
+        x: bodyCenter.x,
+        y: bodyCenter.y,
         z: zCenter,
         w: comp.widthMm,
         d: comp.depthMm,
-        h: comp.heightMm,
+        h: zSpan,
         angleDeg: comp.angleDeg,
       },
+    });
+  }
+
+  // Stream & attach deduplicated binary 3D models in parallel (1 GPU BufferGeometry shared by all instances!)
+  pendingModelLoads = pendingAssetTargets.size;
+  for (const [assetKey, targets] of pendingAssetTargets.entries()) {
+    void loadBinaryModelAsset(assetKey).then((cached) => {
+      if (epoch !== renderEpoch) return;
+      pendingModelLoads = Math.max(0, pendingModelLoads - 1);
+      if (!cached) return;
+
+      for (const { comp, realGroup, violated } of targets) {
+        clearGroup(realGroup);
+        const mesh = new THREE.Mesh(
+          cached.geometry,
+          violated ? cached.violatedMaterials : cached.normalMaterials,
+        );
+        mesh.userData.componentId = comp.id;
+        realGroup.add(mesh);
+      }
     });
   }
 
@@ -907,12 +1072,12 @@ function renderBoardAndViolations(board: BoardData, report: ReportData, floorGri
     const mat = new THREE.MeshStandardMaterial({
       color: colorHex,
       emissive: colorHex,
-      emissiveIntensity: 0.35,
+      emissiveIntensity: 0.25,
       transparent: true,
-      opacity: 0.26,
+      opacity: 0.08,
       depthWrite: false,
     });
-    pulsingMaterials.push({ mat, base: 0.22, amp: 0.1 });
+    pulsingMaterials.push({ mat, base: 0.07, amp: 0.04 });
 
     const height = Math.max(0.4, hl.zMax - hl.zMin);
     const zMid = (hl.zMin + hl.zMax) * 0.5;
@@ -1266,6 +1431,24 @@ function renderCommonSidebar(board: BoardData, report: ReportData): void {
   (document.getElementById('stat-holes') as HTMLElement).textContent = `${report.summary.totalMountingHoles} 个`;
   (document.getElementById('stat-height') as HTMLElement).textContent = `${report.summary.maxComponentHeightMm.toFixed(1)} mm`;
 
+  const modelStatsBar = document.getElementById('model-stats-bar');
+  const ms = board.metadata?.modelLoadingStats;
+  if (modelStatsBar) {
+    if (ms && ms.totalComponents > 0) {
+      const realCount = ms.localObj + ms.lcscObj + ms.edaCliObj;
+      const parts: string[] = [];
+      if (ms.lcscObj > 0) parts.push(`LCSC实模 ${ms.lcscObj}`);
+      if (ms.localObj > 0) parts.push(`本地OBJ ${ms.localObj}`);
+      if (ms.edaCliObj > 0) parts.push(`EDA导出 ${ms.edaCliObj}`);
+      if (ms.procedural > 0) parts.push(`程序化 ${ms.procedural}`);
+      if (ms.box > 0) parts.push(`占位 ${ms.box}`);
+      modelStatsBar.textContent = `3D 模型: ${parts.join(' · ')}${realCount > 0 ? ` (复用 ${ms.uniqueAssets} 资产)` : ''}`;
+      modelStatsBar.classList.remove('hidden');
+    } else {
+      modelStatsBar.classList.add('hidden');
+    }
+  }
+
   (document.getElementById('violation-count') as HTMLElement).textContent = String(report.violations.length);
 
   const listEl = document.getElementById('violation-list') as HTMLElement;
@@ -1371,11 +1554,13 @@ function applyVisibilityToggles(): void {
   updateProjectedOverlays();
 }
 
-function setViewPreset(mode: 'iso' | 'top' | 'front'): void {
+function setViewPreset(mode: 'iso' | 'top' | 'bottom' | 'front'): void {
   const target = new THREE.Vector3(0, 4, 0);
   const d = boardDiag * 1.15;
   if (mode === 'top') {
-    animateCameraTo(target, new THREE.Vector3(0, d * 1.35, 0.01));
+    animateCameraTo(new THREE.Vector3(0, 1.6, 0), new THREE.Vector3(0, d * 1.32, 0.01));
+  } else if (mode === 'bottom') {
+    animateCameraTo(new THREE.Vector3(0, 0, 0), new THREE.Vector3(0, -d * 1.28, 0.01));
   } else if (mode === 'front') {
     animateCameraTo(target, new THREE.Vector3(0, d * 0.28, d * 1.15));
   } else {
@@ -1407,7 +1592,8 @@ function switchMode(mode: WorkbenchMode, resetView = false): void {
 }
 
 async function loadParametricScene(resetView: boolean): Promise<ParametricPayload> {
-  const res = await fetch(`./api/scene?${getParamQuery()}`);
+  // On initial load (`resetView`), fetch server defaults (honoring CLI flags like --max-height)
+  const res = await fetch(resetView ? './api/scene' : `./api/scene?${getParamQuery()}`);
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   const payload = (await res.json()) as ParametricPayload;
   if (resetView) {
@@ -1519,6 +1705,15 @@ document.getElementById('toggle-enclosure')?.addEventListener('change', applyVis
 document.getElementById('toggle-keepouts')?.addEventListener('change', applyVisibilityToggles);
 document.getElementById('toggle-ceiling')?.addEventListener('change', applyVisibilityToggles);
 document.getElementById('toggle-collision-markers')?.addEventListener('change', applyVisibilityToggles);
+
+document.querySelectorAll<HTMLButtonElement>('.seg-btn[data-comp-style]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const nextStyle = btn.dataset.compStyle as ComponentStyleMode;
+    componentStyleMode = nextStyle;
+    document.querySelectorAll('.seg-btn[data-comp-style]').forEach((b) => b.classList.toggle('active', b === btn));
+    applyComponentStyleMode();
+  });
+});
 
 document.querySelectorAll<HTMLButtonElement>('.seg-btn[data-silk-mode]').forEach((btn) => {
   btn.addEventListener('click', () => {
@@ -1635,6 +1830,7 @@ document.getElementById('ext-seam-gap')?.addEventListener('input', () => {
 // View camera presets
 document.getElementById('view-iso')?.addEventListener('click', () => setViewPreset('iso'));
 document.getElementById('view-top')?.addEventListener('click', () => setViewPreset('top'));
+document.getElementById('view-bottom')?.addEventListener('click', () => setViewPreset('bottom'));
 document.getElementById('view-front')?.addEventListener('click', () => setViewPreset('front'));
 document.getElementById('view-reset')?.addEventListener('click', () => {
   document.getElementById('focus-toast')?.classList.add('hidden');
@@ -1643,6 +1839,41 @@ document.getElementById('view-reset')?.addEventListener('click', () => {
   focusedComponentId = null;
   applyFocusedComponentHighlight();
   setViewPreset('iso');
+});
+
+// 3D click-to-pick component inspector (distinguishes click from orbit drag via 5px threshold)
+const raycaster = new THREE.Raycaster();
+const pointerNdc = new THREE.Vector2();
+let pointerDownPos: { x: number; y: number } | null = null;
+
+renderer.domElement.addEventListener('pointerdown', (e) => {
+  if (e.button === 0) pointerDownPos = { x: e.clientX, y: e.clientY };
+});
+renderer.domElement.addEventListener('pointerup', (e) => {
+  if (!pointerDownPos || e.button !== 0) return;
+  const dist = Math.hypot(e.clientX - pointerDownPos.x, e.clientY - pointerDownPos.y);
+  pointerDownPos = null;
+  if (dist > 5) return;
+
+  const rect = renderer.domElement.getBoundingClientRect();
+  pointerNdc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+  pointerNdc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+  raycaster.setFromCamera(pointerNdc, camera);
+  const hits = raycaster.intersectObjects(componentsGroup.children, true);
+  let pickedId: string | null = null;
+  for (const h of hits) {
+    let cur: THREE.Object3D | null = h.object;
+    while (cur && cur !== componentsGroup) {
+      if (typeof cur.userData?.componentId === 'string') {
+        pickedId = cur.userData.componentId;
+        break;
+      }
+      cur = cur.parent;
+    }
+    if (pickedId) break;
+  }
+  focusedComponentId = pickedId;
+  applyFocusedComponentHighlight();
 });
 
 window.addEventListener('resize', () => {
@@ -1667,10 +1898,54 @@ function animate(now: number): void {
     item.mat.opacity = item.base + item.amp * wave;
   }
 
+  // Hide floor grid automatically when orbiting underneath the PCB so Bottom View stays crisp and unobstructed
+  if (gridHelper) {
+    gridHelper.visible = camera.position.y >= -1.0;
+  }
+
   controls.update();
   renderer.render(scene, camera);
   updateProjectedOverlays();
 }
+
+// Lightweight inspection API for automated multi-angle QA & camera framing
+(globalThis as Record<string, unknown>).__eprjViewer = {
+  isModelsReady: () => pendingModelLoads === 0,
+  getPendingModelLoads: () => pendingModelLoads,
+  setViewPreset: (m: 'iso' | 'top' | 'bottom' | 'front') => setViewPreset(m),
+  setCameraCad: (target: Vec3, eye: Vec3) => {
+    camAnim = null;
+    controls.target.copy(cadToWorld(target.x, target.y, target.z));
+    camera.position.copy(cadToWorld(eye.x, eye.y, eye.z));
+    controls.update();
+    renderer.render(scene, camera);
+    updateProjectedOverlays();
+  },
+  selectComponentByDesignator: (designator: string) => {
+    for (const [id, vis] of componentVisuals.entries()) {
+      if (vis.comp.designator.toUpperCase() === designator.toUpperCase()) {
+        focusedComponentId = id;
+        applyFocusedComponentHighlight();
+        return true;
+      }
+    }
+    return false;
+  },
+  setComponentStyle: (style: ComponentStyleMode) => {
+    componentStyleMode = style;
+    document.querySelectorAll<HTMLButtonElement>('.seg-btn[data-comp-style]').forEach((b) => {
+      b.classList.toggle('active', b.dataset.compStyle === style);
+    });
+    applyComponentStyleMode();
+  },
+  setSilkscreenMode: (mode: SilkscreenMode) => {
+    silkscreenMode = mode;
+    document.querySelectorAll<HTMLButtonElement>('.seg-btn[data-silk-mode]').forEach((b) => {
+      b.classList.toggle('active', b.dataset.silkMode === mode);
+    });
+    updateProjectedOverlays();
+  },
+};
 
 async function bootstrap(): Promise<void> {
   const initial = await loadParametricScene(true);

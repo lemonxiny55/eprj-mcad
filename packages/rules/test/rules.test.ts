@@ -1,7 +1,12 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import type { BoardGeometry } from '@eprj-mcad/parser';
-import { checkExternalShellCollision, runMechanicalChecks, testTriangleVsObb3D } from '../src/index.js';
+import {
+  checkExternalShellCollision,
+  runMechanicalChecks,
+  testTriangleVsObb3D,
+  testTriangleVsTriangleClearance3D,
+} from '../src/index.js';
 
 function makeBaseBoard(): BoardGeometry {
   return {
@@ -239,5 +244,160 @@ describe('@eprj-mcad/rules', () => {
     const clearRes = checkExternalShellCollision(board, lifted, { clearanceMm: 0.2 });
     assert.equal(clearRes.violations.length, 0);
     assert.equal(clearRes.summary.collidingTriangleCount, 0);
+  });
+
+  it('uses Stage-2 Tri-vs-Tri SAT on stepped real 3D component meshes to avoid OBB false positives while catching real hits', () => {
+    const makeBoxPos = (x0: number, x1: number, y0: number, y1: number, z0: number, z1: number): number[] => {
+      const tris: number[] = [];
+      const q = (
+        a: [number, number, number],
+        b: [number, number, number],
+        c: [number, number, number],
+        d: [number, number, number],
+      ) => {
+        tris.push(...a, ...b, ...c, ...a, ...c, ...d);
+      };
+      q([x0, y0, z0], [x0, y1, z0], [x1, y1, z0], [x1, y0, z0]);
+      q([x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1]);
+      q([x0, y0, z0], [x1, y0, z0], [x1, y0, z1], [x0, y0, z1]);
+      q([x0, y1, z0], [x0, y1, z1], [x1, y1, z1], [x1, y1, z0]);
+      q([x0, y0, z0], [x0, y0, z1], [x0, y1, z1], [x0, y1, z0]);
+      q([x1, y0, z0], [x1, y1, z0], [x1, y1, z1], [x1, y0, z1]);
+      return tris;
+    };
+
+    // Stepped key switch: wide base 14x14x6mm + narrow central stem 4x4x[6..15]mm
+    const switchPos = [
+      ...makeBoxPos(-7, 7, -7, 7, 0, 6),
+      ...makeBoxPos(-2, 2, -2, 2, 6, 15),
+    ];
+
+    const board = makeBaseBoard();
+    board.modelAssets = {
+      'stepped-switch': {
+        key: 'stepped-switch',
+        title: 'SteppedSwitch',
+        source: 'local-obj',
+        positions: switchPos,
+        normals: new Array(switchPos.length).fill(0),
+        materials: [{ name: 'body', diffuse: [0.3, 0.3, 0.35], opacity: 1, metallicHint: 0.1, roughnessHint: 0.6 }],
+        groups: [{ materialIndex: 0, startTriangle: 0, triangleCount: switchPos.length / 9 }],
+        triangleCount: switchPos.length / 9,
+        boundsMm: { minX: -7, maxX: 7, minY: -7, maxY: 7, minZ: 0, maxZ: 15 },
+        collisionPositions: switchPos,
+        collisionTriangleCount: switchPos.length / 9,
+        collisionProxyKind: 'exact',
+      },
+    };
+    board.components.push({
+      id: 'k1',
+      designator: 'K1',
+      name: 'MXSwitch',
+      value: '',
+      footprint: 'KEY-TH',
+      side: 'top',
+      x: 30,
+      y: 20,
+      angleDeg: 0,
+      widthMm: 14,
+      depthMm: 14,
+      heightMm: 15,
+      topHeightMm: 15,
+      bottomProtrusionMm: 0,
+      sizeSource: '3d-model',
+      heightSource: '3d-model',
+      modelAssetKey: 'stepped-switch',
+      modelSource: 'local-obj',
+      category: 'switch',
+      attrs: {},
+    });
+
+    // Top plate at world z = 10.6mm (9mm above PCB top, above wide base 6mm, surrounding stem 4x4 with a 7x7 cutout!)
+    const posToTris = (arr: number[]) => {
+      const out = [];
+      for (let i = 0; i < arr.length; i += 9) {
+        out.push({
+          a: { x: arr[i], y: arr[i + 1], z: arr[i + 2] },
+          b: { x: arr[i + 3], y: arr[i + 4], z: arr[i + 5] },
+          c: { x: arr[i + 6], y: arr[i + 7], z: arr[i + 8] },
+        });
+      }
+      return out;
+    };
+    // Plate with cutout window [26.5..33.5] x [16.5..23.5] around stem [28..32] x [18..22] (1.5mm radial clearance!)
+    const windowPlateTris = [
+      ...posToTris(makeBoxPos(20, 26.5, 10, 30, 10.6, 12.0)),
+      ...posToTris(makeBoxPos(33.5, 40, 10, 30, 10.6, 12.0)),
+      ...posToTris(makeBoxPos(26.5, 33.5, 10, 16.5, 10.6, 12.0)),
+      ...posToTris(makeBoxPos(26.5, 33.5, 23.5, 30, 10.6, 12.0)),
+    ];
+
+    // Stage 1 OBB-only falsely collides because the 14x14x15 box intersects the window frame!
+    const obbOnly = checkExternalShellCollision(
+      board,
+      { triangles: windowPlateTris },
+      { clearanceMm: 0.2, useComponentMeshCollision: false, checkPcbBoard: false },
+    );
+    assert.equal(obbOnly.violations.length, 1);
+    assert.equal(obbOnly.summary.collisionMode, 'obb-only');
+
+    // Stage 2 real 3D mesh Tri-vs-Tri SAT sees stem passing cleanly through cutout -> 0 collisions!
+    const meshExact = checkExternalShellCollision(
+      board,
+      { triangles: windowPlateTris },
+      { clearanceMm: 0.2, useComponentMeshCollision: true, checkPcbBoard: false },
+    );
+    assert.equal(meshExact.violations.length, 0);
+    assert.equal(meshExact.summary.collisionMode, 'two-stage-mesh');
+    assert.equal(meshExact.summary.meshRefinedComponents, 1);
+
+    // Now add a real colliding rib spanning across and slicing straight into the stem [28..32] x [18..22] -> MUST catch!
+    const hitBarTris = posToTris(makeBoxPos(24, 36, 19, 21, 12.0, 14.0));
+    const meshHit = checkExternalShellCollision(
+      board,
+      { triangles: hitBarTris },
+      { clearanceMm: 0.2, useComponentMeshCollision: true, checkPcbBoard: false },
+    );
+    assert.equal(meshHit.violations.length, 1);
+    assert.equal(meshHit.violations[0].designator, 'K1');
+
+    // Direct clearance distance verification on parallel triangles 0.12mm apart (< 0.2mm clearance -> hit) vs 0.5mm (-> clear)
+    const tA = { a: { x: 0, y: 0, z: 0 }, b: { x: 2, y: 0, z: 0 }, c: { x: 0, y: 2, z: 0 } };
+    const tClose = { a: { x: 0, y: 0, z: 0.12 }, b: { x: 2, y: 0, z: 0.12 }, c: { x: 0, y: 2, z: 0.12 } };
+    const tFar = { a: { x: 0, y: 0, z: 0.5 }, b: { x: 2, y: 0, z: 0.5 }, c: { x: 0, y: 2, z: 0.5 } };
+    const closeHit = testTriangleVsTriangleClearance3D(tClose, tA, 0.2);
+    assert.ok(closeHit && closeHit.intersects && Math.abs(closeHit.distanceMm - 0.12) < 0.01);
+    assert.equal(testTriangleVsTriangleClearance3D(tFar, tA, 0.2), null);
+  });
+
+  it('flags through-hole pins protruding below PCB bottom beyond maxBottomHeightMm', () => {
+    const board = makeBaseBoard();
+    board.components.push({
+      id: 'h_pin',
+      designator: 'J3',
+      name: 'PinHeader',
+      value: '',
+      footprint: 'HDR-TH_4P',
+      side: 'top',
+      x: 30,
+      y: 20,
+      angleDeg: 0,
+      widthMm: 10.16,
+      depthMm: 2.54,
+      heightMm: 8.54,
+      topHeightMm: 8.54,
+      bottomProtrusionMm: 3.6, // exceeds default maxBottomHeightMm (3.0mm)!
+      sizeSource: '3d-model',
+      heightSource: '3d-model',
+      modelSource: 'local-obj',
+      category: 'connector',
+      attrs: {},
+    });
+
+    const report = runMechanicalChecks(board, { maxHeightMm: 12.0, maxBottomHeightMm: 3.0 });
+    assert.equal(report.passed, false);
+    assert.equal(report.violations.length, 1);
+    assert.equal(report.violations[0].side, 'bottom');
+    assert.equal(report.violations[0].ruleId, 'HEIGHT_LIMIT_EXCEEDED');
   });
 });

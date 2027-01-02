@@ -1,4 +1,11 @@
-import type { BoardSide, Point2D, ScrewSpec } from '@eprj-mcad/parser';
+import type {
+  BoardSide,
+  Component3D,
+  ComponentModelSource,
+  ModelLoadingStats,
+  Point2D,
+  ScrewSpec,
+} from '@eprj-mcad/parser';
 
 export type Severity = 'error' | 'warning' | 'info';
 
@@ -105,6 +112,24 @@ export interface ExternalShellCollisionSummary {
   clearanceMm: number;
   bvhBuildMs: number;
   queryMs: number;
+  collisionMode?: 'two-stage-mesh' | 'obb-only';
+  meshRefinedComponents?: number;
+}
+
+export interface ComponentCheckSummary {
+  designator: string;
+  name: string;
+  footprint: string;
+  side: BoardSide;
+  widthMm: number;
+  depthMm: number;
+  heightMm: number;
+  topHeightMm: number;
+  bottomProtrusionMm: number;
+  sizeSource: Component3D['sizeSource'];
+  heightSource: Component3D['heightSource'];
+  modelSource: ComponentModelSource;
+  model3dTitle?: string;
 }
 
 export interface KeepoutZoneSummary {
@@ -137,6 +162,8 @@ export interface CheckReport {
   passed: boolean;
   config: RuleConfig;
   summary: CheckSummary;
+  modelLoadingStats?: ModelLoadingStats;
+  components?: ComponentCheckSummary[];
   keepoutZones: KeepoutZoneSummary[];
   externalShell?: ExternalShellCollisionSummary;
   externalShells?: ExternalShellCollisionSummary[];

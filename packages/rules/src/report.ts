@@ -18,9 +18,16 @@ export function formatReportText(report: CheckReport): string {
   lines.push(
     `检查结果 : ERROR ${report.summary.errorCount} | WARNING ${report.summary.warningCount} | INFO ${report.summary.infoCount}`,
   );
-  if (report.externalShells && report.externalShells.length > 1) {
+  if (report.modelLoadingStats) {
+    const ms = report.modelLoadingStats;
     lines.push(
-      `外部外壳 : 共 ${report.externalShells.length} 个联合装配 | 总面数 ${report.externalShell?.totalShellTriangles ?? 0} | 总命中碰撞面 ${report.externalShell?.collidingTriangleCount ?? 0} 个 | 安全余量 ${report.externalShell?.clearanceMm ?? 0.2}mm | BVH+SAT 耗时 ${((report.externalShell?.bvhBuildMs ?? 0) + (report.externalShell?.queryMs ?? 0)).toFixed(2)}ms`,
+      `3D 模型   : 本地OBJ ${ms.localObj} | LCSC实模 ${ms.lcscObj} | EDA导出 ${ms.edaCliObj} | 程序化 ${ms.procedural} | 占位块 ${ms.box} (去重资产 ${ms.uniqueAssets} 个${ms.failedFetches > 0 ? `, 拉取降级 ${ms.failedFetches}` : ''})`,
+    );
+  }
+  if (report.externalShells && report.externalShells.length > 1) {
+    const modeTag = report.externalShell?.collisionMode === 'two-stage-mesh' ? ' [两阶段真实网格SAT]' : '';
+    lines.push(
+      `外部外壳 : 共 ${report.externalShells.length} 个联合装配 | 总面数 ${report.externalShell?.totalShellTriangles ?? 0} | 总命中碰撞面 ${report.externalShell?.collidingTriangleCount ?? 0} 个 | 安全余量 ${report.externalShell?.clearanceMm ?? 0.2}mm | BVH+SAT 耗时 ${((report.externalShell?.bvhBuildMs ?? 0) + (report.externalShell?.queryMs ?? 0)).toFixed(2)}ms${modeTag}`,
     );
     for (const s of report.externalShells) {
       lines.push(
@@ -28,8 +35,9 @@ export function formatReportText(report: CheckReport): string {
       );
     }
   } else if (report.externalShell) {
+    const modeTag = report.externalShell.collisionMode === 'two-stage-mesh' ? ' [两阶段真实网格SAT]' : '';
     lines.push(
-      `外部外壳 : ${report.externalShell.shellName} (${report.externalShell.totalShellTriangles} 三角面) | 命中碰撞面 ${report.externalShell.collidingTriangleCount} 个 | 安全余量 ${report.externalShell.clearanceMm}mm | BVH+SAT 耗时 ${(report.externalShell.bvhBuildMs + report.externalShell.queryMs).toFixed(2)}ms`,
+      `外部外壳 : ${report.externalShell.shellName} (${report.externalShell.totalShellTriangles} 三角面) | 命中碰撞面 ${report.externalShell.collidingTriangleCount} 个 | 安全余量 ${report.externalShell.clearanceMm}mm | BVH+SAT 耗时 ${(report.externalShell.bvhBuildMs + report.externalShell.queryMs).toFixed(2)}ms${modeTag}`,
     );
   }
   lines.push(`--------------------------------------------------------------------`);

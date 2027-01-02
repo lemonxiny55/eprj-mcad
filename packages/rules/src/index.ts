@@ -8,7 +8,7 @@ import {
 } from './external-shell.js';
 import { checkHeightAndEnvelope } from './height-envelope.js';
 import { checkScrewKeepout } from './screw-keepout.js';
-import { type CheckReport, DEFAULT_RULE_CONFIG, type RuleConfig } from './types.js';
+import { type CheckReport, type ComponentCheckSummary, DEFAULT_RULE_CONFIG, type RuleConfig } from './types.js';
 
 export * from './types.js';
 export * from './standards.js';
@@ -69,11 +69,30 @@ export function runMechanicalChecks(
 
   let maxHeight = 0;
   let tallestDesignator: string | null = null;
+  const componentSummaries: ComponentCheckSummary[] = [];
   for (const comp of board.components) {
-    if (comp.heightMm > maxHeight) {
-      maxHeight = comp.heightMm;
+    const topH = comp.topHeightMm ?? (comp.side === 'top' ? comp.heightMm : 0);
+    const botP = comp.bottomProtrusionMm ?? (comp.side === 'bottom' ? comp.heightMm : 0);
+    const effectiveH = Math.max(topH, comp.heightMm);
+    if (effectiveH > maxHeight) {
+      maxHeight = effectiveH;
       tallestDesignator = comp.designator;
     }
+    componentSummaries.push({
+      designator: comp.designator,
+      name: comp.name,
+      footprint: comp.footprint,
+      side: comp.side,
+      widthMm: comp.widthMm,
+      depthMm: comp.depthMm,
+      heightMm: comp.heightMm,
+      topHeightMm: Number(topH.toFixed(3)),
+      bottomProtrusionMm: Number(botP.toFixed(3)),
+      sizeSource: comp.sizeSource,
+      heightSource: comp.heightSource,
+      modelSource: comp.modelSource ?? 'box',
+      ...(comp.model3dTitle ? { model3dTitle: comp.model3dTitle } : {}),
+    });
   }
 
   const passed = config.strict ? errorCount === 0 && warningCount === 0 : errorCount === 0;
@@ -94,6 +113,8 @@ export function runMechanicalChecks(
       maxComponentHeightMm: Number(maxHeight.toFixed(3)),
       tallestDesignator,
     },
+    ...(board.metadata.modelLoadingStats ? { modelLoadingStats: board.metadata.modelLoadingStats } : {}),
+    components: componentSummaries,
     keepoutZones,
     ...(extSummary ? { externalShell: extSummary } : {}),
     ...(extShellsSummary ? { externalShells: extShellsSummary } : {}),

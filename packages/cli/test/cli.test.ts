@@ -509,4 +509,62 @@ describe('eprj-mcad CLI, Viewer API, and MCP Server', () => {
       await fs.rm(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it('serves compact binary E3DM 3D component models via GET /api/models/:assetKey offline without bloating /api/scene', async () => {
+    const case2 = path.join(REPO_ROOT, 'examples/case-2-typec-sensor-shell');
+    const handle = await startViewerServer({
+      projectPath: case2,
+      port: 0,
+      parseOptions: { offline: true },
+    });
+    try {
+      const sceneRes = await fetch(`${handle.url}/api/scene`);
+      assert.equal(sceneRes.status, 200);
+      const sceneJson = (await sceneRes.json()) as {
+        board: {
+          components: Array<{ designator: string; modelAssetKey?: string; modelSource?: string }>;
+          modelAssets?: unknown;
+          modelAssetMeta?: Record<string, { triangleCount: number; materialCount: number }>;
+          metadata?: { modelLoadingStats?: { localObj: number; uniqueAssets: number } };
+        };
+      };
+      // Heavy vertex arrays must be stripped from JSON scene payload
+      assert.equal(sceneJson.board.modelAssets, undefined);
+      assert.equal(sceneJson.board.metadata?.modelLoadingStats?.localObj, 9);
+      assert.ok((sceneJson.board.metadata?.modelLoadingStats?.uniqueAssets ?? 0) >= 8);
+
+      const usb = sceneJson.board.components.find((c) => c.designator === 'J1');
+      assert.ok(usb?.modelAssetKey);
+      assert.equal(usb.modelSource, 'local-obj');
+
+      const binRes = await fetch(`${handle.url}/api/models/${encodeURIComponent(usb.modelAssetKey)}`);
+      assert.equal(binRes.status, 200);
+      const buf = await binRes.arrayBuffer();
+      assert.ok(buf.byteLength > 64);
+      const view = new DataView(buf);
+      const magic = String.fromCharCode(
+        view.getUint8(0),
+        view.getUint8(1),
+        view.getUint8(2),
+        view.getUint8(3),
+      );
+      assert.equal(magic, 'E3DM');
+      const headerLen = view.getUint32(4, true);
+      const header = JSON.parse(new TextDecoder().decode(new Uint8Array(buf, 8, headerLen)).trim()) as {
+        triangleCount: number;
+        materials: unknown[];
+        groups: unknown[];
+      };
+      assert.ok(header.triangleCount > 20);
+      assert.ok(header.materials.length >= 3);
+      assert.ok(header.groups.length >= 3);
+      const expectedBytes = 8 + headerLen + header.triangleCount * 9 * 4 * 2;
+      assert.equal(buf.byteLength, expectedBytes);
+
+      const missingRes = await fetch(`${handle.url}/api/models/nonexistent-asset`);
+      assert.equal(missingRes.status, 404);
+    } finally {
+      await handle.close();
+    }
+  });
 });

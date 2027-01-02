@@ -111,12 +111,72 @@ function buildExternalShellMesh(ribBottomZ) {
   return { triangles: tris };
 }
 
+const CASE4_MODEL_CATALOG = {
+  '0603:R': { devUuid: 'd400000000000001', model: 'res-0603', title: 'RES-0603', sizeMm: [1.6, 0.8, 0.55] },
+  '0603:C': { devUuid: 'd400000000000002', model: 'cap-0603', title: 'CAP-0603', sizeMm: [1.6, 0.8, 0.55] },
+  '0805': { devUuid: 'd400000000000003', model: 'cap-0805', title: 'CAP-0805', sizeMm: [2.0, 1.25, 0.6] },
+  'QFN-32': { devUuid: 'd400000000000005', model: 'qfn-32', title: 'QFN-32', sizeMm: [5.0, 5.0, 0.9] },
+  'USB-C-16P': { devUuid: 'd400000000000009', model: 'usb-c-16p', title: 'USB-C-16P', sizeMm: [9.0, 7.3, 3.26] },
+  'OLED-096-4P': { devUuid: 'd40000000000000b', model: 'oled-096-4p', title: 'OLED-096-4P', sizeMm: [10.16, 2.54, 8.5] },
+  'CAP-ELEC-10x10.5': { devUuid: 'd40000000000000d', model: 'cap-elec-10x10.5', title: 'CAP-ELEC-10x10.5', sizeMm: [10.0, 10.0, 10.5] },
+};
+
+function resolveCase4Model(c) {
+  if (c.footprint === '0603') {
+    return c.designator.startsWith('R') ? CASE4_MODEL_CATALOG['0603:R'] : CASE4_MODEL_CATALOG['0603:C'];
+  }
+  return CASE4_MODEL_CATALOG[c.footprint] ?? null;
+}
+
 function buildCase4Epcb2() {
   const lines = [];
   let ticket = 1;
   const push = (outer, inner) => {
     lines.push(`${JSON.stringify(outer)}||${JSON.stringify(inner)}`);
   };
+
+  const components = [
+    { designator: 'J1', name: 'USB-C-16P', value: 'USB-C', footprint: 'USB-C-16P', x: 28.0, y: 3.0, angle: 0 },
+    { designator: 'CE1', name: '470uF/25V', value: '470uF', footprint: 'CAP-ELEC-10x10.5', x: 28.0, y: 22.0, angle: 0 },
+    { designator: 'J2', name: 'OLED-096-4P', value: 'OLED-I2C', footprint: 'OLED-096-4P', x: 43.0, y: 20.5, angle: 0 },
+    { designator: 'U1', name: 'STM32G431CBU6', value: 'MCU', footprint: 'QFN-32', x: 14.0, y: 19.0, angle: 0 },
+    { designator: 'C1', name: '100nF', value: '100nF', footprint: '0603', x: 14.0, y: 12.0, angle: 0 },
+    { designator: 'C2', name: '10uF', value: '10uF', footprint: '0805', x: 14.0, y: 27.0, angle: 0 },
+    { designator: 'R1', name: '10k', value: '10k', footprint: '0603', x: 38.0, y: 12.0, angle: 0 },
+  ];
+
+  // Emit deduplicated DEVICE sections binding each footprint to offline examples/models/<model>.obj
+  const emittedDevices = new Set();
+  for (const c of components) {
+    const spec = resolveCase4Model(c);
+    if (!spec || emittedDevices.has(spec.devUuid)) continue;
+    emittedDevices.add(spec.devUuid);
+    const [sx, sy, sz] = spec.sizeMm;
+    push(
+      { type: 'DOCHEAD', ticket: 1 },
+      {
+        docType: 'DEVICE',
+        client: '1f0f511a4641034c',
+        uuid: spec.devUuid,
+        updateTime: 1777537222142,
+        version: '1777537222142',
+      },
+    );
+    push(
+      { type: 'META', ticket: 1, id: 'META' },
+      {
+        title: spec.title,
+        source: '',
+        tags: [],
+        images: [],
+        attributes: {
+          '3D Model': spec.model,
+          '3D Model Title': spec.title,
+          '3D Model Transform': `${m(sx)},${m(sy)},${m(sz)},0,0,0,0,0,0`,
+        },
+      },
+    );
+  }
 
   push(
     { type: 'DOCHEAD', ticket: ticket++ },
@@ -216,18 +276,9 @@ function buildCase4Epcb2() {
     );
   }
 
-  const components = [
-    { designator: 'J1', name: 'USB-C-16P', value: 'USB-C', footprint: 'USB-C-16P', x: 28.0, y: 3.0, angle: 0 },
-    { designator: 'CE1', name: '470uF/25V', value: '470uF', footprint: 'CAP-ELEC-10x10.5', x: 28.0, y: 22.0, angle: 0 },
-    { designator: 'J2', name: 'OLED-096-4P', value: 'OLED-I2C', footprint: 'OLED-096-4P', x: 43.0, y: 20.5, angle: 0 },
-    { designator: 'U1', name: 'STM32G431CBU6', value: 'MCU', footprint: 'QFN-32', x: 14.0, y: 19.0, angle: 0 },
-    { designator: 'C1', name: '100nF', value: '100nF', footprint: '0603', x: 14.0, y: 12.0, angle: 0 },
-    { designator: 'C2', name: '10uF', value: '10uF', footprint: '0805', x: 14.0, y: 27.0, angle: 0 },
-    { designator: 'R1', name: '10k', value: '10k', footprint: '0603', x: 38.0, y: 12.0, angle: 0 },
-  ];
-
   for (const c of components) {
     const compId = hex16(idSeq++);
+    const spec = resolveCase4Model(c);
     push(
       { type: 'COMPONENT', ticket: ticket++, id: compId },
       {
@@ -240,7 +291,7 @@ function buildCase4Epcb2() {
         y: m(c.y),
         angle: c.angle,
         attrs: {
-          DeviceName: JSON.stringify({ uuid: '', name: c.name, source: '' }),
+          DeviceName: JSON.stringify({ uuid: spec?.devUuid ?? '', name: c.name, source: '' }),
           Devices: '[]',
           Footprints: '[]',
         },
@@ -253,6 +304,7 @@ function buildCase4Epcb2() {
       ['Name', c.name, false],
       ['Value', c.value, false],
       ['Footprint', c.footprint, false],
+      ...(spec ? [['Device', spec.devUuid, false]] : []),
     ];
     let attrIdx = 1;
     for (const [key, value, visible] of attrs) {

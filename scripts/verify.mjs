@@ -20,7 +20,7 @@ const OUT_DIR = path.join(ROOT, 'out');
 
 async function main() {
   console.log('====================================================================');
-  console.log(' eprj-mcad v0.2.0 双向 ECAD-MCAD 自动化端到端验收 (npm run verify)');
+  console.log(' eprj-mcad v0.3.0 双向 ECAD-MCAD 自动化端到端验收 (npm run verify)');
   console.log('====================================================================');
 
   await fs.mkdir(OUT_DIR, { recursive: true });

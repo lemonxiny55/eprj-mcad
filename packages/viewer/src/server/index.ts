@@ -2,7 +2,7 @@ import http from 'node:http';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parseProject, type BoardGeometry } from '@eprj-mcad/parser';
+import { parseProject, type BoardGeometry, type ComponentModelAsset, type ParseOptions } from '@eprj-mcad/parser';
 import {
   runMechanicalChecks,
   type ExternalShellCollisionSummary,
@@ -32,8 +32,10 @@ export interface ViewerServerOptions {
   projectPath: string;
   port?: number;
   host?: string;
+  parseOptions?: ParseOptions;
   ruleConfig?: Partial<RuleConfig>;
   enclosureConfig?: Partial<EnclosureConfig>;
+  useComponentMeshCollision?: boolean;
   /** Legacy single external .stl path (backward compatible). */
   externalShellPath?: string;
   /** Multiple external .stl paths to preload as a joint assembly. */
@@ -130,12 +132,63 @@ async function readRequestBody(req: http.IncomingMessage): Promise<Buffer> {
   return Buffer.concat(chunks);
 }
 
+function encodeModelAssetBinary(asset: ComponentModelAsset): Buffer {
+  const headerObj = {
+    key: asset.key,
+    title: asset.title,
+    source: asset.source,
+    lcscPart: asset.lcscPart ?? null,
+    triangleCount: asset.triangleCount,
+    boundsMm: asset.boundsMm,
+    materials: asset.materials,
+    groups: asset.groups,
+  };
+  const headerBytes = Buffer.from(JSON.stringify(headerObj), 'utf8');
+  const paddedHeaderLen = (headerBytes.length + 3) & ~3;
+  const posF32 = new Float32Array(asset.positions);
+  const normF32 = new Float32Array(asset.normals);
+
+  const totalBytes = 8 + paddedHeaderLen + posF32.byteLength + normF32.byteLength;
+  const out = Buffer.allocUnsafe(totalBytes);
+  out.write('E3DM', 0, 4, 'ascii');
+  out.writeUInt32LE(paddedHeaderLen, 4);
+  headerBytes.copy(out, 8);
+  if (paddedHeaderLen > headerBytes.length) {
+    out.fill(0x20, 8 + headerBytes.length, 8 + paddedHeaderLen);
+  }
+  const posOffset = 8 + paddedHeaderLen;
+  Buffer.from(posF32.buffer, posF32.byteOffset, posF32.byteLength).copy(out, posOffset);
+  Buffer.from(normF32.buffer, normF32.byteOffset, normF32.byteLength).copy(out, posOffset + posF32.byteLength);
+  return out;
+}
+
+function serializeBoardForClient(board: BoardGeometry) {
+  const { modelAssets, ...rest } = board;
+  const modelAssetMeta: Record<string, { title: string; source: string; triangleCount: number; materialCount: number }> = {};
+  if (modelAssets) {
+    for (const [key, asset] of Object.entries(modelAssets)) {
+      modelAssetMeta[key] = {
+        title: asset.title,
+        source: asset.source,
+        triangleCount: asset.triangleCount,
+        materialCount: asset.materials.length,
+      };
+    }
+  }
+  return {
+    ...rest,
+    modelAssetMeta,
+  };
+}
+
 export async function startViewerServer(options: ViewerServerOptions): Promise<ViewerServerHandle> {
   const host = options.host ?? '127.0.0.1';
   const requestedPort = options.port ?? 4173;
   const clientDistDir = path.resolve(__dirname, '../client');
 
-  let cachedBoard: BoardGeometry = await parseProject(options.projectPath);
+  let cachedBoard: BoardGeometry = await parseProject(options.projectPath, options.parseOptions);
+  const binaryModelCache = new Map<string, Buffer>();
+  const useComponentMeshCollision = options.useComponentMeshCollision !== false;
   let shellSeq = 1;
   let shells: ExternalShellEntry[] = [];
   let groupTransform: MeshTransform = {
@@ -291,10 +344,11 @@ export async function startViewerServer(options: ViewerServerOptions): Promise<V
   };
 
   const buildExternalPayload = (ruleCfg: Partial<RuleConfig>) => {
+    const clientBoard = serializeBoardForClient(cachedBoard);
     if (shells.length === 0) {
       return {
         loaded: false,
-        board: cachedBoard,
+        board: clientBoard,
         report: runMechanicalChecks(cachedBoard, ruleCfg),
         groupTransform: { offsetMm: zeroVec3(), rotationDeg: zeroVec3() },
         clearanceMm,
@@ -319,6 +373,7 @@ export async function startViewerServer(options: ViewerServerOptions): Promise<V
           shellName: s.name,
           mesh: transformed,
           clearanceMm,
+          useComponentMeshCollision,
         });
       }
     }
@@ -385,7 +440,7 @@ export async function startViewerServer(options: ViewerServerOptions): Promise<V
 
     return {
       loaded: true,
-      board: cachedBoard,
+      board: clientBoard,
       report,
       groupTransform: {
         offsetMm: groupTransform.offsetMm,
@@ -427,9 +482,33 @@ export async function startViewerServer(options: ViewerServerOptions): Promise<V
       const reqUrl = new URL(req.url ?? '/', `http://${host}`);
       const pathname = reqUrl.pathname;
 
+      // Compact binary 3D component model asset endpoint: GET /api/models/:assetKey
+      if (pathname.startsWith('/api/models/') && req.method === 'GET') {
+        const assetKey = decodeURIComponent(pathname.slice('/api/models/'.length));
+        const asset = cachedBoard.modelAssets?.[assetKey];
+        if (!asset) {
+          res.writeHead(404, { 'Content-Type': 'application/json; charset=utf-8' });
+          res.end(JSON.stringify({ error: `Model asset not found: ${assetKey}` }));
+          return;
+        }
+        let bin = binaryModelCache.get(assetKey);
+        if (!bin) {
+          bin = encodeModelAssetBinary(asset);
+          binaryModelCache.set(assetKey, bin);
+        }
+        res.writeHead(200, {
+          'Content-Type': 'application/octet-stream',
+          'Content-Length': bin.length,
+          'Cache-Control': 'public, max-age=3600',
+        });
+        res.end(bin);
+        return;
+      }
+
       if (pathname === '/api/scene' && req.method === 'GET') {
         if (reqUrl.searchParams.get('reload') === '1') {
-          cachedBoard = await parseProject(options.projectPath);
+          cachedBoard = await parseProject(options.projectPath, options.parseOptions);
+          binaryModelCache.clear();
         }
         const { ruleCfg, encCfg } = resolveConfigs(reqUrl.searchParams);
         const report = runMechanicalChecks(cachedBoard, ruleCfg);
@@ -439,7 +518,7 @@ export async function startViewerServer(options: ViewerServerOptions): Promise<V
           initialMode: shells.length > 0 ? 'external' : 'parametric',
           externalShellLoaded: shells.length > 0,
           externalShellCount: shells.length,
-          board: cachedBoard,
+          board: serializeBoardForClient(cachedBoard),
           report,
           enclosure: {
             config: enclosure.config,

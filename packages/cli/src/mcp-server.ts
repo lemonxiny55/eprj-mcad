@@ -1,7 +1,7 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
-import { parseProject } from '@eprj-mcad/parser';
+import { parseProject, type ParseOptions } from '@eprj-mcad/parser';
 import { formatReportText, runMechanicalChecks, type ExternalShellInput, type RuleConfig } from '@eprj-mcad/rules';
 import {
   combineParsedMeshes,
@@ -62,6 +62,14 @@ const TOOLS = [
         strict: {
           type: 'boolean',
           description: 'Treat warnings as check failures. Default: false.',
+        },
+        offline: {
+          type: 'boolean',
+          description: 'Disable online LCSC 3D OBJ model fetching (use local models/, cache, and procedural fallback only). Default: false.',
+        },
+        modelsDir: {
+          type: 'string',
+          description: 'Optional local directory containing .obj component 3D models.',
         },
       },
       required: ['projectPath'],
@@ -154,6 +162,18 @@ const TOOLS = [
           type: 'number',
           description: 'Optional vertical seam gap (mm) between bottomRimZ and topRimZ in Auto-Mate mode. Default: 0.',
         },
+        offline: {
+          type: 'boolean',
+          description: 'Disable online LCSC 3D OBJ model fetching. Default: false.',
+        },
+        modelsDir: {
+          type: 'string',
+          description: 'Optional local directory containing .obj component 3D models.',
+        },
+        obbOnly: {
+          type: 'boolean',
+          description: 'Use Stage-1 OBB collision only instead of Stage-2 real 3D mesh Tri-vs-Tri SAT. Default: false.',
+        },
       },
       required: ['projectPath'],
     },
@@ -178,11 +198,19 @@ function vec3Opt(raw: unknown): Vec3 | undefined {
   return { x, y, z };
 }
 
+function parseOptsFromArgs(args: Record<string, unknown>): ParseOptions {
+  const opts: ParseOptions = {};
+  if (args.offline === true) opts.offline = true;
+  if (typeof args.modelsDir === 'string' && args.modelsDir.trim()) opts.modelsDir = args.modelsDir.trim();
+  if (typeof args.cacheDir === 'string' && args.cacheDir.trim()) opts.cacheDir = args.cacheDir.trim();
+  return opts;
+}
+
 async function handleToolCall(name: string, args: Record<string, unknown>): Promise<unknown> {
   if (name === 'check_mechanical_interference') {
     const projectPath = String(args.projectPath ?? '');
     if (!projectPath) throw new Error('projectPath is required');
-    const board = await parseProject(projectPath);
+    const board = await parseProject(projectPath, parseOptsFromArgs(args));
     const cfg: Partial<RuleConfig> = {
       maxHeightMm: numOpt(args, 'maxHeightMm'),
       enclosureWallThicknessMm: numOpt(args, 'enclosureWallThicknessMm'),
@@ -270,7 +298,8 @@ async function handleToolCall(name: string, args: Record<string, unknown>): Prom
       throw new Error('projectPath and shellStlPath (or shellStlPaths) are required');
     }
 
-    const board = await parseProject(projectPath);
+    const board = await parseProject(projectPath, parseOptsFromArgs(args));
+    const useComponentMeshCollision = args.obbOnly !== true;
     const loaded = await Promise.all(
       pathList.map(async (p, idx) => {
         const absShell = path.resolve(p);
@@ -321,6 +350,7 @@ async function handleToolCall(name: string, args: Record<string, unknown>): Prom
         shellId: item.id,
         shellName: item.name,
         clearanceMm,
+        useComponentMeshCollision,
         mesh: transformShellInAssembly(
           item.rawMesh,
           autoMateRes!.perShellLocalTransforms[item.id] ?? {
@@ -353,6 +383,7 @@ async function handleToolCall(name: string, args: Record<string, unknown>): Prom
         shellId: item.id,
         shellName: item.name,
         clearanceMm,
+        useComponentMeshCollision,
         mesh: transformMesh(item.rawMesh, {
           offsetMm: appliedOffset,
           rotationDeg: rot,
@@ -434,7 +465,7 @@ export async function runMcpServer(): Promise<void> {
           result: {
             protocolVersion: '2024-11-05',
             capabilities: { tools: {} },
-            serverInfo: { name: 'eprj-mcad-mcp', version: '0.2.0' },
+            serverInfo: { name: 'eprj-mcad-mcp', version: '0.3.0' },
           },
         });
       } else if (req.method === 'ping') {

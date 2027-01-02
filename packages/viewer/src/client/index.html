@@ -3,7 +3,8 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>eprj-mcad v0.2.0 — 双向 ECAD-MCAD 3D 干涉预检与外壳工作台</title>
+    <link rel="icon" href="data:," />
+    <title>eprj-mcad v0.3.0 — 双向 ECAD-MCAD 3D 干涉预检与外壳工作台</title>
     <link rel="stylesheet" href="./styles.css" />
   </head>
   <body>
@@ -12,7 +13,7 @@
         <div class="brand">
           <span class="brand-dot"></span>
           <span class="brand-name">eprj-mcad</span>
-          <span class="brand-ver">v0.2.0</span>
+          <span class="brand-ver">v0.3.0</span>
           <span class="brand-sub">嘉立创 EDA `.eprj3` 双向 ECAD-MCAD 协同工作台</span>
         </div>
 
@@ -47,6 +48,23 @@
               <div class="stat"><span class="stat-label">安装孔</span><strong id="stat-holes">--</strong></div>
               <div class="stat"><span class="stat-label">最高器件</span><strong id="stat-height">--</strong></div>
             </div>
+            <div id="model-stats-bar" class="model-stats-bar hidden"></div>
+          </section>
+
+          <section id="component-inspector-panel" class="panel hidden">
+            <div class="panel-header">
+              <h2>选中器件实测详情</h2>
+              <span id="insp-model-badge" class="model-badge">--</span>
+            </div>
+            <div id="insp-title" class="insp-title">--</div>
+            <div id="insp-sub" class="insp-sub">--</div>
+            <div class="insp-grid">
+              <div class="insp-cell"><span class="insp-k">真实外形 W×D</span><strong id="insp-wd">--</strong></div>
+              <div class="insp-cell"><span class="insp-k">板顶高度</span><strong id="insp-top-h">--</strong></div>
+              <div class="insp-cell"><span class="insp-k">穿板/底面下探</span><strong id="insp-bot-p">--</strong></div>
+              <div class="insp-cell"><span class="insp-k">尺寸/高度来源</span><strong id="insp-src">--</strong></div>
+            </div>
+            <div id="insp-pose" class="insp-pose">--</div>
           </section>
 
           <section class="panel">
@@ -196,6 +214,16 @@
 
             <div class="divider"></div>
 
+            <div class="silk-control" title="元器件 3D 渲染模式">
+              <span class="silk-title">器件样式</span>
+              <div class="seg-group" role="group" aria-label="器件 3D 渲染样式">
+                <button class="seg-btn active" data-comp-style="real">真实 3D</button>
+                <button class="seg-btn" data-comp-style="envelope">线框包络</button>
+              </div>
+            </div>
+
+            <div class="divider"></div>
+
             <div class="silk-control" title="元器件 3D 位号丝印标签显示模式">
               <span class="silk-title">丝印标签</span>
               <div class="seg-group" role="group" aria-label="丝印标签模式">
@@ -209,6 +237,7 @@
 
             <button id="view-iso" class="mini-btn">等轴测</button>
             <button id="view-top" class="mini-btn">俯视</button>
+            <button id="view-bottom" class="mini-btn">底视</button>
             <button id="view-front" class="mini-btn">前视</button>
             <button id="view-reset" class="mini-btn">重置视角</button>
           </div>

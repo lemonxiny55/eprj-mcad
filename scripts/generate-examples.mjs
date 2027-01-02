@@ -11,6 +11,43 @@ function hex16(seed) {
   return seed.toString(16).padStart(16, '0').slice(0, 16);
 }
 
+const MODEL_CATALOG = {
+  '0603:R': { devUuid: 'd000000000000001', model: 'res-0603', title: 'RES-0603', sizeMm: [1.6, 0.8, 0.55] },
+  '0603:C': { devUuid: 'd000000000000002', model: 'cap-0603', title: 'CAP-0603', sizeMm: [1.6, 0.8, 0.55] },
+  '0805': { devUuid: 'd000000000000003', model: 'cap-0805', title: 'CAP-0805', sizeMm: [2.0, 1.25, 0.6] },
+  'SOT-23': { devUuid: 'd000000000000004', model: 'sot-23', title: 'SOT-23', sizeMm: [2.9, 2.4, 1.1] },
+  'QFN-32': { devUuid: 'd000000000000005', model: 'qfn-32', title: 'QFN-32', sizeMm: [5.0, 5.0, 0.9] },
+  'SOIC-8': { devUuid: 'd000000000000006', model: 'soic-8', title: 'SOIC-8', sizeMm: [5.0, 6.0, 1.75] },
+  'LQFP-48': { devUuid: 'd000000000000007', model: 'lqfp-48', title: 'LQFP-48', sizeMm: [9.0, 9.0, 1.6] },
+  'TO-252': { devUuid: 'd000000000000008', model: 'to-252', title: 'TO-252', sizeMm: [6.6, 10.0, 2.3] },
+  'USB-C-16P': { devUuid: 'd000000000000009', model: 'usb-c-16p', title: 'USB-C-16P', sizeMm: [9.0, 7.3, 3.26] },
+  'SIDE-TACT-SWITCH': {
+    devUuid: 'd00000000000000a',
+    model: 'side-tact-switch',
+    title: 'SIDE-TACT-SWITCH',
+    sizeMm: [4.8, 4.25, 3.5],
+    offMm: [0, -0.375, 0],
+  },
+  'OLED-096-4P': { devUuid: 'd00000000000000b', model: 'oled-096-4p', title: 'OLED-096-4P', sizeMm: [10.16, 2.54, 8.5] },
+  'HDR-M-2.54-1x4-RA': {
+    devUuid: 'd00000000000000c',
+    model: 'hdr-m-254-1x4-ra',
+    title: 'HDR-M-2.54-1x4-RA',
+    sizeMm: [10.16, 5.27, 3.2],
+    offMm: [0, -1.365, 0],
+  },
+  'CAP-ELEC-10x10.5': { devUuid: 'd00000000000000d', model: 'cap-elec-10x10.5', title: 'CAP-ELEC-10x10.5', sizeMm: [10.0, 10.0, 10.5] },
+  'CAP-ELEC-10x14.5': { devUuid: 'd00000000000000e', model: 'cap-elec-10x14.5', title: 'CAP-ELEC-10x14.5', sizeMm: [10.0, 10.0, 14.5] },
+  'IND-SMD-12x12x13.2': { devUuid: 'd00000000000000f', model: 'ind-smd-12x12x13.2', title: 'IND-SMD-12x12x13.2', sizeMm: [12.0, 12.0, 13.2] },
+};
+
+function resolveModelSpec(c) {
+  if (c.footprint === '0603') {
+    return c.designator.startsWith('R') ? MODEL_CATALOG['0603:R'] : MODEL_CATALOG['0603:C'];
+  }
+  return MODEL_CATALOG[c.footprint] ?? null;
+}
+
 function buildEpcb2({ docUuid, boardUuid, title, boardPath, holes, components }) {
   const lines = [];
   let ticket = 1;
@@ -18,6 +55,40 @@ function buildEpcb2({ docUuid, boardUuid, title, boardPath, holes, components })
   const push = (outer, inner) => {
     lines.push(`${JSON.stringify(outer)}||${JSON.stringify(inner)}`);
   };
+
+  // Emit deduplicated DEVICE sections binding each footprint to offline examples/models/<model>.obj
+  const emittedDevices = new Set();
+  for (const c of components) {
+    const spec = resolveModelSpec(c);
+    if (!spec || emittedDevices.has(spec.devUuid)) continue;
+    emittedDevices.add(spec.devUuid);
+    const [sx, sy, sz] = spec.sizeMm;
+    const [ox, oy, oz] = spec.offMm ?? [0, 0, 0];
+    push(
+      { type: 'DOCHEAD', ticket: 1 },
+      {
+        docType: 'DEVICE',
+        client: '1f0f511a4641034c',
+        uuid: spec.devUuid,
+        updateTime: 1777537222142,
+        version: '1777537222142',
+      },
+    );
+    push(
+      { type: 'META', ticket: 1, id: 'META' },
+      {
+        title: spec.title,
+        source: '',
+        tags: [],
+        images: [],
+        attributes: {
+          '3D Model': spec.model,
+          '3D Model Title': spec.title,
+          '3D Model Transform': `${m(sx)},${m(sy)},${m(sz)},0,0,0,${m(ox)},${m(oy)},${m(oz)}`,
+        },
+      },
+    );
+  }
 
   push(
     { type: 'DOCHEAD', ticket: ticket++ },
@@ -112,6 +183,7 @@ function buildEpcb2({ docUuid, boardUuid, title, boardPath, holes, components })
 
   for (const c of components) {
     const compId = hex16(idSeq++);
+    const spec = resolveModelSpec(c);
     push(
       { type: 'COMPONENT', ticket: ticket++, id: compId },
       {
@@ -124,7 +196,7 @@ function buildEpcb2({ docUuid, boardUuid, title, boardPath, holes, components })
         y: m(c.y),
         angle: c.angle ?? 0,
         attrs: {
-          DeviceName: JSON.stringify({ uuid: '', name: c.name, source: '' }),
+          DeviceName: JSON.stringify({ uuid: spec?.devUuid ?? '', name: c.name, source: '' }),
           Devices: '[]',
           Footprints: '[]',
         },
@@ -137,6 +209,7 @@ function buildEpcb2({ docUuid, boardUuid, title, boardPath, holes, components })
       ['Name', c.name, false],
       ['Value', c.value ?? c.name, false],
       ['Footprint', c.footprint, false],
+      ...(spec ? [['Device', spec.devUuid, false]] : []),
       ...(c.heightMm ? [['HEIGHT', `${c.heightMm}mm`, false]] : []),
     ];
 

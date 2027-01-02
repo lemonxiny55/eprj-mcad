@@ -6,6 +6,8 @@ export * from './ir.js';
 export * from './eprj3-log.js';
 export * from './geometry-utils.js';
 export * from './footprint-db.js';
+export * from './obj-parser.js';
+export * from './model-resolver.js';
 export { Eprj3Adapter } from './eprj3-adapter.js';
 export { BoardJsonAdapter } from './json-adapter.js';
 

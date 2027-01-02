@@ -2,7 +2,7 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
-import { parseProject } from '@eprj-mcad/parser';
+import { parseProject, type ParseOptions } from '@eprj-mcad/parser';
 import { formatReportText, runMechanicalChecks, type ExternalShellInput, type RuleConfig } from '@eprj-mcad/rules';
 import {
   combineParsedMeshes,
@@ -100,7 +100,7 @@ function parseVec3Flag(flags: Record<string, string | boolean>, key: string): Ve
 }
 
 function printHelp(): void {
-  console.log(`eprj-mcad v0.2.0 — 嘉立创 EDA (.eprj3) 双向 ECAD-MCAD 机电协同预检与参数化外壳工具
+  console.log(`eprj-mcad v0.3.0 — 嘉立创 EDA (.eprj3) 双向 ECAD-MCAD 机电协同预检与参数化外壳工具
 
 用法:
   eprj-mcad check <project> [选项]                                    运行确定性机电预检（支持多个 --shell 联合 3D 碰撞检测）
@@ -124,6 +124,10 @@ function printHelp(): void {
   --wall-height <mm>       PCB 顶面以上外壳侧墙高度 (默认 10.0)
   --screw-margin <mm>      螺帽外径安全余量 (默认 0.5)
   --washer                 按含平垫片外径计算螺帽禁布区
+  --offline                离线模式：禁用 LCSC 在线 3D 模型拉取，仅使用本地 models/、本地缓存与程序化降级
+  --models-dir <dir>       额外指定本地 .obj 器件 3D 模型目录
+  --cache-dir <dir>        覆盖 3D 模型磁盘缓存目录（默认 ~/.eprj-mcad/models-cache）
+  --obb-only               外部 STL 检测仅使用 OBB 粗筛（默认对已加载 3D 实模启用两阶段 Tri-Tri SAT）
   --dxf <path>             在 shell 命令中同步导出二维开孔 .dxf
   --ascii                  导出 ASCII STL（默认二进制 STL）
   --json                   以 JSON 格式输出结构化结果
@@ -145,6 +149,18 @@ function openBrowser(url: string): void {
   } catch {
     // Non-fatal in headless environments
   }
+}
+
+function buildParseOptions(flags: Record<string, string | boolean>): ParseOptions {
+  const opts: ParseOptions = {};
+  if (flags.offline === true) opts.offline = true;
+  if (typeof flags['models-dir'] === 'string' && flags['models-dir'].trim()) {
+    opts.modelsDir = flags['models-dir'].trim();
+  }
+  if (typeof flags['cache-dir'] === 'string' && flags['cache-dir'].trim()) {
+    opts.cacheDir = flags['cache-dir'].trim();
+  }
+  return opts;
 }
 
 function buildRuleConfig(flags: Record<string, string | boolean>, hasExternalShell: boolean): Partial<RuleConfig> {
@@ -201,8 +217,9 @@ export async function runCli(argv: string[]): Promise<number> {
   const shellPaths = parseShellPaths(multiFlags);
 
   if (command === 'check') {
-    const board = await parseProject(projectPath);
+    const board = await parseProject(projectPath, buildParseOptions(flags));
     const ruleCfg = buildRuleConfig(flags, shellPaths.length > 0);
+    const useComponentMeshCollision = flags['obb-only'] !== true;
 
     if (shellPaths.length > 0) {
       const loaded = await Promise.all(
@@ -264,6 +281,7 @@ export async function runCli(argv: string[]): Promise<number> {
           shellId: item.id,
           shellName: item.name,
           clearanceMm: extClearance,
+          useComponentMeshCollision,
           mesh: transformShellInAssembly(
             item.rawMesh,
             autoMateResult!.perShellLocalTransforms[item.id] ?? {
@@ -298,6 +316,7 @@ export async function runCli(argv: string[]): Promise<number> {
           shellId: item.id,
           shellName: item.name,
           clearanceMm: extClearance,
+          useComponentMeshCollision,
           mesh: transformMesh(item.rawMesh, {
             offsetMm: finalOffset,
             rotationDeg: rot,
@@ -374,7 +393,7 @@ export async function runCli(argv: string[]): Promise<number> {
 
   if (command === 'shell') {
     const outStl = typeof flags.output === 'string' && flags.output ? flags.output : 'enclosure.stl';
-    const board = await parseProject(projectPath);
+    const board = await parseProject(projectPath, buildParseOptions(flags));
     const enclosure = generateEnclosure(board, buildEnclosureConfig(flags));
     if (!enclosure.validation.valid) {
       console.error(`外壳网格自检失败: ${enclosure.validation.errors.join('; ')}`);
@@ -440,8 +459,10 @@ export async function runCli(argv: string[]): Promise<number> {
     const handle = await startViewerServer({
       projectPath,
       port,
+      parseOptions: buildParseOptions(flags),
       ruleConfig: buildRuleConfig(flags, shellPaths.length > 0),
       enclosureConfig: buildEnclosureConfig(flags),
+      useComponentMeshCollision: flags['obb-only'] !== true,
       externalShellPaths: shellPaths.length > 0 ? shellPaths : undefined,
       externalAlignMode: extAlignMode,
       externalSeamGapMm: extSeamGap,
